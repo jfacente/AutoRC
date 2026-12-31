@@ -11,8 +11,9 @@
  .k{display:inline-block;width:60px;line-height:60px;margin:4px;border:2px solid #888;border-radius:8px;font-size:24px}
  .on{background:#2a7}
  #tactil{display:none}
- #base{position:relative;margin:8px auto;width:min(65vmin,320px);height:min(65vmin,320px);border-radius:50%;background:#222;border:3px solid #666;touch-action:none}
- #palanca{position:absolute;left:50%;top:50%;width:34%;height:34%;border-radius:50%;background:#2a7;transform:translate(-50%,-50%);pointer-events:none}
+ #sticks{margin-top:8vh;display:flex;justify-content:space-between;align-items:center;padding:0 5vw}
+ .base{position:relative;width:min(55vh,40vw);height:min(55vh,40vw);border-radius:50%;background:#222;border:3px solid #666;touch-action:none}
+ .palanca{position:absolute;left:50%;top:50%;width:36%;height:36%;border-radius:50%;background:#2a7;transform:translate(-50%,-50%);pointer-events:none}
  body.movil #teclado{display:none}
  body.movil #tactil{display:block}
 </style>
@@ -30,7 +31,10 @@
 </div>
 
 <div id="tactil">
-  <div id="base"><div id="palanca"></div></div>
+  <div id="sticks">
+    <div class="base" id="acelerador"><div class="palanca"></div></div>
+    <div class="base" id="direccion"><div class="palanca"></div></div>
+  </div>
   <p id="lectura">Velocidad: 0</p>
 </div>
 
@@ -38,7 +42,9 @@
 const VELOCIDADES = [50, 76, 101, 127, 153, 178, 204, 229, 255];
 const $ = id => document.getElementById(id);
 const movil = matchMedia('(pointer: coarse)').matches;
-if (movil) { document.body.classList.add('movil'); $('pantalla').hidden = false; }
+const enApp = !!window.AppInventor;   // true dentro de la app de MIT App Inventor
+if (movil || enApp) { document.body.classList.add('movil'); $('pantalla').hidden = enApp; }
+if (enApp) { $('conectar').hidden = true; $('estado').hidden = true; }
 
 let nivel = 5;
 const pulsadas = new Set();
@@ -47,12 +53,16 @@ let escritor = null, ocupado = false;
 
 // ---------- Envío ----------
 function orden() {
-  if (movil) return [joyVel, joyGiro];
+  if (movil || enApp) return [joyVel, joyGiro];
   const eje = (mas, menos) => (pulsadas.has(mas) ? 1 : 0) - (pulsadas.has(menos) ? 1 : 0);
   return [eje('KeyW', 'KeyS') * VELOCIDADES[nivel - 1], eje('KeyD', 'KeyA')];
 }
 
 async function enviar() {
+  if (enApp) {                          // la app lee esto y lo manda por Bluetooth
+    window.AppInventor.setWebViewString(orden().join(','));
+    return;
+  }
   if (!escritor || ocupado) return;
   ocupado = true;
   try {
@@ -104,42 +114,56 @@ addEventListener('keyup', e => {
   if (e.code in TECLAS) { marcar(e.code, false); enviar(); }
 });
 
-// ---------- Joystick ----------
-const base = $('base'), palanca = $('palanca');
-let dedo = null;
+// ---------- Joysticks ----------
 const limitar = n => Math.max(-1, Math.min(1, n));
 
-function mover(e) {
-  const r = base.getBoundingClientRect(), radio = r.width / 2;
-  let x = (e.clientX - r.left - radio) / radio;
-  let y = (r.top + radio - e.clientY) / radio;     // arriba es positivo
-  const largo = Math.hypot(x, y);
-  if (largo > 1) { x /= largo; y /= largo; }
-  palanca.style.left = (50 + x * 50) + '%';
-  palanca.style.top = (50 - y * 50) + '%';
+// eje 'y' = acelerador, eje 'x' = dirección. Cada uno sigue su propio dedo.
+function crearStick(id, eje, alCambiar) {
+  const base = $(id), palanca = base.firstElementChild;
+  let dedo = null;
 
-  const av = limitar(y * 1.4);                      // permite máxima también en diagonal
-  const fuerza = Math.abs(av);
-  joyVel = fuerza < 0.2 ? 0 : Math.sign(av) * Math.round(50 + (fuerza - 0.2) / 0.8 * 205);
-  joyGiro = Math.abs(x) < 0.35 ? 0 : Math.sign(x);
+  function ubicar(valor) {
+    palanca.style.left = (eje === 'x' ? 50 + valor * 40 : 50) + '%';
+    palanca.style.top  = (eje === 'y' ? 50 - valor * 40 : 50) + '%';
+    alCambiar(valor);
+  }
+  function mover(e) {
+    const r = base.getBoundingClientRect(), radio = r.width / 2;
+    const valor = eje === 'x'
+      ? (e.clientX - r.left - radio) / (radio * 0.8)
+      : (r.top + radio - e.clientY) / (radio * 0.8);   // arriba es positivo
+    ubicar(limitar(valor));
+    enviar();
+  }
+  function soltar() {
+    dedo = null;
+    ubicar(0);
+    enviar();
+  }
+  base.addEventListener('pointerdown', e => {
+    if (dedo !== null) return;
+    dedo = e.pointerId;
+    base.setPointerCapture(dedo);
+    mover(e);
+  });
+  base.addEventListener('pointermove', e => { if (e.pointerId === dedo) mover(e); });
+  ['pointerup', 'pointercancel', 'lostpointercapture'].forEach(t =>
+    base.addEventListener(t, e => { if (e.pointerId === dedo) soltar(); }));
+  return soltar;
+}
+
+const soltarAcelerador = crearStick('acelerador', 'y', y => {
+  const fuerza = Math.abs(y);
+  joyVel = fuerza < 0.2 ? 0 : Math.sign(y) * Math.round(50 + (fuerza - 0.2) / 0.8 * 205);
   $('lectura').textContent = 'Velocidad: ' + joyVel;
-}
-function soltarJoystick() {
-  dedo = null;
-  joyVel = 0; joyGiro = 0;
-  palanca.style.left = palanca.style.top = '50%';
-  $('lectura').textContent = 'Velocidad: 0';
-  enviar();
-}
-base.addEventListener('pointerdown', e => {
-  if (dedo !== null) return;
-  dedo = e.pointerId;
-  base.setPointerCapture(dedo);
-  mover(e);
 });
-base.addEventListener('pointermove', e => { if (e.pointerId === dedo) mover(e); });
-['pointerup', 'pointercancel', 'lostpointercapture'].forEach(t =>
-  base.addEventListener(t, e => { if (e.pointerId === dedo) soltarJoystick(); }));
+const soltarDireccion = crearStick('direccion', 'x', x => {
+  joyGiro = Math.abs(x) < 0.35 ? 0 : Math.sign(x);
+});
+function soltarJoystick() {
+  soltarAcelerador();
+  soltarDireccion();
+}
 
 // ---------- Seguridad y pantalla ----------
 addEventListener('blur', soltarTodo);
