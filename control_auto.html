@@ -1,0 +1,157 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Control del auto</title>
+<style>
+ body{margin:0;font-family:sans-serif;text-align:center;background:#111;color:#eee;user-select:none;-webkit-user-select:none}
+ button{font-size:16px;padding:8px 16px;margin:8px 4px}
+ p{margin:6px}
+ .k{display:inline-block;width:60px;line-height:60px;margin:4px;border:2px solid #888;border-radius:8px;font-size:24px}
+ .on{background:#2a7}
+ #tactil{display:none}
+ #base{position:relative;margin:8px auto;width:min(65vmin,320px);height:min(65vmin,320px);border-radius:50%;background:#222;border:3px solid #666;touch-action:none}
+ #palanca{position:absolute;left:50%;top:50%;width:34%;height:34%;border-radius:50%;background:#2a7;transform:translate(-50%,-50%);pointer-events:none}
+ body.movil #teclado{display:none}
+ body.movil #tactil{display:block}
+</style>
+</head>
+<body>
+<button id="conectar">Conectar</button>
+<button id="pantalla" hidden>Pantalla completa</button>
+<p id="estado">Desconectado</p>
+
+<div id="teclado">
+  <div><span class="k" id="w">W</span></div>
+  <div><span class="k" id="a">A</span><span class="k" id="s">S</span><span class="k" id="d">D</span></div>
+  <h2>Velocidad máxima: <span id="nivel">5</span> / 9</h2>
+  <p>W A S D para manejar. Numpad 1 a 9 para la velocidad. Espacio frena.</p>
+</div>
+
+<div id="tactil">
+  <div id="base"><div id="palanca"></div></div>
+  <p id="lectura">Velocidad: 0</p>
+</div>
+
+<script>
+const VELOCIDADES = [50, 76, 101, 127, 153, 178, 204, 229, 255];
+const $ = id => document.getElementById(id);
+const movil = matchMedia('(pointer: coarse)').matches;
+if (movil) { document.body.classList.add('movil'); $('pantalla').hidden = false; }
+
+let nivel = 5;
+const pulsadas = new Set();
+let joyVel = 0, joyGiro = 0;
+let escritor = null, ocupado = false;
+
+// ---------- Envío ----------
+function orden() {
+  if (movil) return [joyVel, joyGiro];
+  const eje = (mas, menos) => (pulsadas.has(mas) ? 1 : 0) - (pulsadas.has(menos) ? 1 : 0);
+  return [eje('KeyW', 'KeyS') * VELOCIDADES[nivel - 1], eje('KeyD', 'KeyA')];
+}
+
+async function enviar() {
+  if (!escritor || ocupado) return;
+  ocupado = true;
+  try {
+    const [v, g] = orden();
+    await escritor.write(new TextEncoder().encode(v + ',' + g + '\n'));
+  } catch (e) {
+    escritor = null;
+    $('estado').textContent = 'Se perdió la conexión. Recargá la página.';
+  }
+  ocupado = false;
+}
+setInterval(enviar, 80);
+
+$('conectar').onclick = async e => {
+  e.target.blur();
+  if (!('serial' in navigator)) {
+    $('estado').textContent = 'No disponible: usá Chrome actualizado y abrí la página desde https (en PC también sirve el archivo).';
+    return;
+  }
+  try {
+    const puerto = await navigator.serial.requestPort();
+    await puerto.open({ baudRate: 9600 });
+    escritor = puerto.writable.getWriter();
+    $('estado').textContent = 'Conectado';
+  } catch (err) {
+    $('estado').textContent = 'No se pudo conectar: ' + err.message;
+  }
+};
+
+// ---------- Teclado ----------
+const TECLAS = { KeyW: 'w', KeyA: 'a', KeyS: 's', KeyD: 'd' };
+function marcar(codigo, si) {
+  if (si) pulsadas.add(codigo); else pulsadas.delete(codigo);
+  $(TECLAS[codigo]).classList.toggle('on', si);
+}
+function soltarTodo() {
+  Object.keys(TECLAS).forEach(c => marcar(c, false));
+  soltarJoystick();
+}
+addEventListener('keydown', e => {
+  const num = e.code.match(/^Numpad([1-9])$/);
+  if (num) { e.preventDefault(); nivel = Number(num[1]); $('nivel').textContent = nivel; }
+  else if (e.code === 'Space') { e.preventDefault(); soltarTodo(); }
+  else if (e.code in TECLAS) marcar(e.code, true);
+  else return;
+  enviar();
+});
+addEventListener('keyup', e => {
+  if (e.code in TECLAS) { marcar(e.code, false); enviar(); }
+});
+
+// ---------- Joystick ----------
+const base = $('base'), palanca = $('palanca');
+let dedo = null;
+const limitar = n => Math.max(-1, Math.min(1, n));
+
+function mover(e) {
+  const r = base.getBoundingClientRect(), radio = r.width / 2;
+  let x = (e.clientX - r.left - radio) / radio;
+  let y = (r.top + radio - e.clientY) / radio;     // arriba es positivo
+  const largo = Math.hypot(x, y);
+  if (largo > 1) { x /= largo; y /= largo; }
+  palanca.style.left = (50 + x * 50) + '%';
+  palanca.style.top = (50 - y * 50) + '%';
+
+  const av = limitar(y * 1.4);                      // permite máxima también en diagonal
+  const fuerza = Math.abs(av);
+  joyVel = fuerza < 0.2 ? 0 : Math.sign(av) * Math.round(50 + (fuerza - 0.2) / 0.8 * 205);
+  joyGiro = Math.abs(x) < 0.35 ? 0 : Math.sign(x);
+  $('lectura').textContent = 'Velocidad: ' + joyVel;
+}
+function soltarJoystick() {
+  dedo = null;
+  joyVel = 0; joyGiro = 0;
+  palanca.style.left = palanca.style.top = '50%';
+  $('lectura').textContent = 'Velocidad: 0';
+  enviar();
+}
+base.addEventListener('pointerdown', e => {
+  if (dedo !== null) return;
+  dedo = e.pointerId;
+  base.setPointerCapture(dedo);
+  mover(e);
+});
+base.addEventListener('pointermove', e => { if (e.pointerId === dedo) mover(e); });
+['pointerup', 'pointercancel', 'lostpointercapture'].forEach(t =>
+  base.addEventListener(t, e => { if (e.pointerId === dedo) soltarJoystick(); }));
+
+// ---------- Seguridad y pantalla ----------
+addEventListener('blur', soltarTodo);
+document.addEventListener('visibilitychange', () => { if (document.hidden) soltarTodo(); });
+
+$('pantalla').onclick = async () => {
+  try {
+    await document.documentElement.requestFullscreen();
+    await screen.orientation.lock('landscape');
+    await navigator.wakeLock.request('screen');
+  } catch (e) { /* si el teléfono no lo permite, se sigue igual */ }
+};
+</script>
+</body>
+</html>
